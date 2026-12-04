@@ -355,7 +355,7 @@ function parseIndianApiResponse(data) {
     }));
 
   // ── Analyst consensus
-  const analystRaw = data.analystView ?? [];
+  const analystRaw = Array.isArray(data.analystView) ? data.analystView : [];
   const recoBar = data.recosBar ?? {};
   const analystConsensus = recoBar.isDataPresent ? {
     total: recoBar.noOfRecommendations ?? 0,
