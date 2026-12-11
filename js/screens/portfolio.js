@@ -63,6 +63,19 @@ const portfolioScreen = {
         <div id="sector-chart" class="card"></div>
         <div class="section-label">Market cap mix <span class="muted" style="font-size:11px;">value-weighted</span></div>
         <div id="cap-chart" class="card"></div>
+        <div class="section-label collapsible-header" id="nifty-header" style="cursor:pointer; display:flex; justify-content:space-between;">
+          Nifty 50 — annual returns <span class="muted" style="font-size:11px;" id="nifty-chevron">▶ expand</span>
+        </div>
+        <div id="nifty-wrap" style="display:none;">
+          <div class="card">
+            <div id="nifty-zoom" style="display:flex; gap:6px; margin-bottom:8px;">
+              <button class="af-chip" data-n="5">5Y</button>
+              <button class="af-chip af-chip-active" data-n="10">10Y</button>
+            </div>
+            <div style="position:relative; height:220px;"><canvas id="nifty-chart"></canvas></div>
+            <div id="nifty-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
+          </div>
+        </div>
         <div class="section-label collapsible-header" id="valuation-header" style="cursor:pointer; display:flex; justify-content:space-between;">
           Valuation snapshot <span class="muted" style="font-size:11px;" id="valuation-chevron">▶ expand</span>
         </div>
@@ -485,10 +498,86 @@ const portfolioScreen = {
     }
 
 
+    // ── Nifty 50 annual returns (market-wide, not portfolio-specific) ──
+    (function setupNifty() {
+      const WORKER = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
+      const CACHE_KEY = "niftyHistoryV1";
+      let niftyChart = null, loaded = false, annual = [], span = 10;
+
+      async function loadHistory() {
+        try {
+          const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+          if (c && Date.now() - c.at < 24 * 3600 * 1000) return c.points;
+        } catch {}
+        const r = await fetch(`${WORKER}/yf-history?symbol=%5ENSEI`);
+        const d = await r.json();
+        if (!r.ok || !d.points) throw new Error(d.error || "No data");
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), points: d.points })); } catch {}
+        return d.points;
+      }
+
+      // Year return = last close of year / last close of previous year.
+      function computeAnnual(points) {
+        const lastByYear = {};
+        points.forEach(p => { lastByYear[p.t.slice(0, 4)] = p.close; });
+        const years = Object.keys(lastByYear).sort();
+        const out = [];
+        for (let i = 1; i < years.length; i++) {
+          out.push({ year: years[i], pct: (lastByYear[years[i]] / lastByYear[years[i - 1]] - 1) * 100 });
+        }
+        return out;
+      }
+
+      function draw() {
+        const thisYear = String(new Date().getFullYear());
+        const rows = annual.slice(-span);
+        const el = document.getElementById("nifty-chart");
+        if (!el) return;
+        if (niftyChart) { try { niftyChart.destroy(); } catch {} }
+        niftyChart = new Chart(el, {
+          type: "bar",
+          data: {
+            labels: rows.map(r => r.year === thisYear ? `${r.year} YTD` : r.year),
+            datasets: [{ data: rows.map(r => +r.pct.toFixed(1)), backgroundColor: rows.map(r => r.pct >= 0 ? "#2f8a3c" : "#d63c2a"), borderRadius: 2 }],
+          },
+          options: {
+            responsive: true, maintainAspectRatio: false,
+            plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.parsed.y >= 0 ? "+" : ""}${c.parsed.y}%` } } },
+            scales: { y: { ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } },
+          },
+        });
+        const neg = rows.filter(r => r.pct < 0);
+        document.getElementById("nifty-note").textContent =
+          `${neg.length} down year${neg.length === 1 ? "" : "s"} in the last ${rows.length}` +
+          (neg.length ? ` (worst: ${neg.reduce((a, b) => a.pct < b.pct ? a : b).year}, ${neg.reduce((a, b) => a.pct < b.pct ? a : b).pct.toFixed(1)}%)` : "") +
+          ". Calendar-year price returns, excluding dividends.";
+      }
+
+      document.getElementById("nifty-header").addEventListener("click", async () => {
+        // This handler runs before the toggle wiring, so "none" here means the panel is about to open.
+        if (loaded || document.getElementById("nifty-wrap").style.display === "block") return;
+        const note = document.getElementById("nifty-note");
+        note.textContent = "Loading…";
+        try {
+          annual = computeAnnual(await loadHistory());
+          loaded = true;
+          draw();
+        } catch (err) {
+          note.textContent = "Couldn't load Nifty history (" + err.message + "). The Worker may need redeploying.";
+        }
+      });
+      document.querySelectorAll("#nifty-zoom button").forEach(b => b.addEventListener("click", () => {
+        span = parseInt(b.dataset.n, 10);
+        document.querySelectorAll("#nifty-zoom button").forEach(x => x.classList.toggle("af-chip-active", x === b));
+        if (loaded) draw();
+      }));
+    })();
+
     // ── Collapsible toggle wiring ─────────────────────────────────────
     [["sizing-header","sizing-chevron","position-sizing-wrap"],
      ["valuation-header","valuation-chevron","valuation-wrap"],
-     ["mcap-header","mcap-chevron","mcap-wrap"]].forEach(([hId, cId, pId]) => {
+     ["mcap-header","mcap-chevron","mcap-wrap"],
+     ["nifty-header","nifty-chevron","nifty-wrap"]].forEach(([hId, cId, pId]) => {
       document.getElementById(hId).addEventListener("click", () => {
         const panel = document.getElementById(pId);
         const chev  = document.getElementById(cId);

@@ -7,6 +7,7 @@
  * Endpoints:
  *   GET /yf-quote?symbol=CAPLIPOINT.NS   -> live price, 52w range (Yahoo Finance)
  *   GET /bse-quote?symbol=CAPLIPOINT     -> live price, today's range (BSE)
+ *   GET /yf-history?symbol=%5ENSEI       -> monthly closes, 15y (Yahoo Finance)
  *   GET /nse-corporate-actions?symbols=TCS,INFY  -> NSE corporate actions (EQ series)
  *   GET /quote?symbol=CAPLIPOINT         -> NSE (CONFIRMED BLOCKED — kept for reference)
  *   GET /shareholding?symbol=CAPLIPOINT  -> NSE (CONFIRMED BLOCKED — kept for reference)
@@ -365,6 +366,28 @@ async function handleYfIndex(symbol) {
   };
 }
 
+/**
+ * Yahoo Finance monthly history for an index/stock — used for annual returns.
+ * Returns [{ t: "YYYY-MM-DD", close }] oldest first.
+ */
+async function handleYfHistory(symbol) {
+  const YF_HEADERS = { ...BROWSER_HEADERS, "Referer": "https://finance.yahoo.com/" };
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&range=15y&includePrePost=false`;
+  const response = await fetch(url, { headers: YF_HEADERS });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Yahoo Finance history responded with ${response.status}. Body: ${text.slice(0, 200)}`);
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error("Yahoo Finance history did not return JSON"); }
+  const result = data?.chart?.result?.[0];
+  const ts = result?.timestamp, closes = result?.indicators?.quote?.[0]?.close;
+  if (!ts || !closes) throw new Error("No history data for: " + symbol);
+  const points = [];
+  ts.forEach((t, i) => {
+    if (closes[i] != null) points.push({ t: new Date(t * 1000).toISOString().slice(0, 10), close: closes[i] });
+  });
+  return { symbol, points, fetchedAt: new Date().toISOString() };
+}
+
 export default {
   async fetch(request) {
     if (request.method === "OPTIONS") {
@@ -392,6 +415,7 @@ export default {
     try {
       if (url.pathname === "/yf-quote")     return jsonResponse(await handleYfQuote(symbol));
       if (url.pathname === "/yf-index")     return jsonResponse(await handleYfIndex(symbol));
+      if (url.pathname === "/yf-history")   return jsonResponse(await handleYfHistory(symbol));
       if (url.pathname === "/bse-quote")    return jsonResponse(await handleBseQuote(symbol));
       if (url.pathname === "/quote")        return jsonResponse(await handleQuote(symbol));
       if (url.pathname === "/shareholding") return jsonResponse(await handleShareholding(symbol));
