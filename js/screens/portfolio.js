@@ -69,8 +69,12 @@ const portfolioScreen = {
         <div id="valuation-wrap" style="display:none;">
           <div id="valuation-snapshot" class="card"></div>
         </div>
-        <div class="section-label">Market cap by holding <span class="muted" style="font-size:11px;">₹ Cr, largest first</span></div>
-        <div id="mcap-list" class="card"></div>
+        <div class="section-label collapsible-header" id="mcap-header" style="cursor:pointer; display:flex; justify-content:space-between;">
+          Market cap by holding <span class="muted" style="font-size:11px;" id="mcap-chevron">▶ expand</span>
+        </div>
+        <div id="mcap-wrap" style="display:none;">
+          <div id="mcap-list" class="card"></div>
+        </div>
         <div class="section-label collapsible-header" id="sizing-header" style="cursor:pointer; display:flex; justify-content:space-between;">
           Position sizing <span class="muted" style="font-size:11px;" id="sizing-chevron">▶ expand</span>
         </div>
@@ -483,7 +487,8 @@ const portfolioScreen = {
 
     // ── Collapsible toggle wiring ─────────────────────────────────────
     [["sizing-header","sizing-chevron","position-sizing-wrap"],
-     ["valuation-header","valuation-chevron","valuation-wrap"]].forEach(([hId, cId, pId]) => {
+     ["valuation-header","valuation-chevron","valuation-wrap"],
+     ["mcap-header","mcap-chevron","mcap-wrap"]].forEach(([hId, cId, pId]) => {
       document.getElementById(hId).addEventListener("click", () => {
         const panel = document.getElementById(pId);
         const chev  = document.getElementById(cId);
