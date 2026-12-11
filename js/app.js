@@ -183,6 +183,7 @@ function showAuthGate() {
         const remoteData = await pullFromDrive(token);
         if (remoteData) {
           await importAll(remoteData);
+          await applySavedRules();
           const s = await MetaStore.getSettings();
           s.lastSyncPull = new Date().toISOString();
           await MetaStore.setSettings(s);
@@ -307,21 +308,26 @@ async function clearCorruptedReitSnapshots() {
   }
 }
 
-async function init() {
-  await seedDefaultsIfNeeded();
+/** Copies saved Buffett thresholds from settings into DEFAULT_RULES. */
+async function applySavedRules() {
   const settings = await MetaStore.getSettings();
-  applyTheme(settings?.theme || "auto");
-  // Apply user-saved thresholds to DEFAULT_RULES immediately so all screens
-  // use the correct values on every launch, not just after visiting Settings.
   if (settings?.deRule) {
     if (settings.deRule.green  != null) DEFAULT_RULES.de.green  = settings.deRule.green;
     if (settings.deRule.yellow != null) DEFAULT_RULES.de.yellow = settings.deRule.yellow;
   }
+}
+
+async function init() {
+  await seedDefaultsIfNeeded();
+  const settings = await MetaStore.getSettings();
+  applyTheme(settings?.theme || "auto");
+  await applySavedRules(); // before pull, so first paint uses local values
   await registerServiceWorker();
   // Pre-init GIS token client while network is available so it's ready
   // before the user taps "Sign in" — prevents iOS Safari gesture-chain timeout.
   if (settings?.driveConnected) preInitTokenClient().catch(() => {});
   await autoPullOnOpen();
+  await applySavedRules(); // again after pull: Drive may have newer thresholds
   await migrateWatchlistPrice(); // must run AFTER pull so Drive doesn't overwrite it
   await clearCorruptedReitSnapshots(); // one-time fix for corrupted reit snapshots
   savePortfolioSnapshot().catch(() => {}); // capture today's value on each open

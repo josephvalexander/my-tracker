@@ -643,9 +643,11 @@ const settingsScreen = {
     document.getElementById("save-thresholds-btn").addEventListener("click", async () => {
       settings.deRule.green = parseFloat(document.getElementById("de-green-input").value);
       settings.deRule.yellow = parseFloat(document.getElementById("de-yellow-input").value);
+      settings.deRuleUpdatedAt = new Date().toISOString();
       await MetaStore.setSettings(settings);
       DEFAULT_RULES.de.green = settings.deRule.green;
       DEFAULT_RULES.de.yellow = settings.deRule.yellow;
+      await autoPush();
       alert("Thresholds saved.");
     });
 

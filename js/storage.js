@@ -170,8 +170,11 @@ async function importAll(data) {
   if (data.settings) {
     // Preserve local API keys — don't let Drive overwrite them
     const local = (await MetaStore.getSettings()) || {};
+    // Keep whichever thresholds were edited most recently (Drive vs this device)
+    const localNewer = local.deRule && new Date(local.deRuleUpdatedAt || 0) > new Date(data.settings.deRuleUpdatedAt || 0);
     await MetaStore.setSettings({
       ...data.settings,
+      ...(localNewer ? { deRule: local.deRule, deRuleUpdatedAt: local.deRuleUpdatedAt } : {}),
       indianApiKey: local.indianApiKey ?? data.settings.indianApiKey,
       geminiApiKey: local.geminiApiKey ?? data.settings.geminiApiKey,
     });
