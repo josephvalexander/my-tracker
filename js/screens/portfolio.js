@@ -64,14 +64,15 @@ const portfolioScreen = {
         <div class="section-label">Market cap mix <span class="muted" style="font-size:11px;">value-weighted</span></div>
         <div id="cap-chart" class="card"></div>
         <div class="section-label collapsible-header" id="nifty-header" style="cursor:pointer; display:flex; justify-content:space-between;">
-          Nifty 50 — annual returns <span class="muted" style="font-size:11px;" id="nifty-chevron">▶ expand</span>
+          Index returns — annual &amp; monthly <span class="muted" style="font-size:11px;" id="nifty-chevron">▶ expand</span>
         </div>
         <div id="nifty-wrap" style="display:none;">
           <div class="card">
-            <div id="nifty-zoom" style="display:flex; gap:6px; margin-bottom:8px;">
-              <button class="af-chip" data-n="5">5Y</button>
-              <button class="af-chip af-chip-active" data-n="10">10Y</button>
+            <div id="nifty-idx" style="display:flex; gap:6px; margin-bottom:8px;">
+              <button class="af-chip af-chip-active" data-k="nifty">Nifty 50</button>
+              <button class="af-chip" data-k="small">Nifty Smallcap</button>
             </div>
+            <div id="nifty-title" style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:6px;"></div>
             <div style="position:relative; height:220px;"><canvas id="nifty-chart"></canvas></div>
             <div id="nifty-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
           </div>
@@ -509,114 +510,122 @@ const portfolioScreen = {
     }
 
 
-    // ── Nifty 50 annual returns (market-wide, not portfolio-specific) ──
-    (function setupNifty() {
-      const WORKER = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
-      const CACHE_KEY = "niftyHistoryV1";
-      let niftyChart = null, loaded = false, annual = [], span = 10;
+    const WORKER_URL = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
 
-      async function loadHistory() {
-        try {
-          const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-          if (c && Date.now() - c.at < 24 * 3600 * 1000) return c.points;
-        } catch {}
-        const r = await fetch(`${WORKER}/yf-history?symbol=%5ENSEI`);
-        const d = await r.json();
-        if (!r.ok || !d.points) throw new Error(d.error || "No data");
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), points: d.points })); } catch {}
-        return d.points;
-      }
+    async function cachedHistory(cacheKey, query, ttlMs, memKey) {
+      window.__histMem = window.__histMem || {};
+      const mem = window.__histMem[memKey];
+      if (mem && Date.now() - mem.at < ttlMs) return mem.data;
+      try {
+        const c = JSON.parse(localStorage.getItem(cacheKey) || "null");
+        if (c && Date.now() - c.at < ttlMs) { window.__histMem[memKey] = c; return c.data; }
+      } catch {}
+      const r = await fetch(`${WORKER_URL}/yf-history?${query}`);
+      const d = await r.json();
+      if (!r.ok || !d.points) throw new Error(d.error || "No data");
+      const entry = { at: Date.now(), data: { points: d.points, symbol: d.symbol, tried: d.tried } };
+      window.__histMem[memKey] = entry;
+      try { localStorage.setItem(cacheKey, JSON.stringify(entry)); } catch {}
+      return entry.data;
+    }
 
-      // Year return = last close of year / last close of previous year.
-      function computeAnnual(points) {
+    // ── Index returns: annual bars (10y) → tap a year for monthly bars ──
+    function setupMarketReturns() {
+      const SRC = {
+        nifty: { label: "Nifty 50",       query: "symbol=%5ENSEI&range=15y&interval=1mo" },
+        small: { label: "Nifty Smallcap", query: "symbol=SMALLCAP&range=15y&interval=1mo" },
+      };
+      const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+      let key = "nifty", drillYear = null, chart = null, data = null;
+
+      const load = k => cachedHistory(`mktHist_${k}_v2`, SRC[k].query, 24 * 3600 * 1000, "mkt_" + k);
+
+      function annualRows(points) {
         const lastByYear = {};
         points.forEach(p => { lastByYear[p.t.slice(0, 4)] = p.close; });
-        const years = Object.keys(lastByYear).sort();
+        const years = Object.keys(lastByYear).sort(), out = [];
+        for (let i = 1; i < years.length; i++) out.push({ year: years[i], pct: (lastByYear[years[i]] / lastByYear[years[i - 1]] - 1) * 100 });
+        return out.slice(-10);
+      }
+      function monthlyRows(points, year) {
         const out = [];
-        for (let i = 1; i < years.length; i++) {
-          out.push({ year: years[i], pct: (lastByYear[years[i]] / lastByYear[years[i - 1]] - 1) * 100 });
+        for (let i = 1; i < points.length; i++) {
+          if (points[i].t.slice(0, 4) !== year) continue;
+          out.push({ label: MONTHS[parseInt(points[i].t.slice(5, 7), 10) - 1], pct: (points[i].close / points[i - 1].close - 1) * 100 });
         }
         return out;
       }
 
       function draw() {
         const thisYear = String(new Date().getFullYear());
-        const rows = annual.slice(-span);
-        const el = document.getElementById("nifty-chart");
-        if (!el) return;
-        if (niftyChart) { try { niftyChart.destroy(); } catch {} }
-        niftyChart = new Chart(el, {
+        const rows = drillYear
+          ? monthlyRows(data.points, drillYear)
+          : annualRows(data.points).map(r => ({ ...r, label: r.year === thisYear ? `${r.year} YTD` : r.year }));
+        document.getElementById("nifty-title").innerHTML = drillYear
+          ? `<span><b>${SRC[key].label}</b> · ${drillYear} monthly returns</span><button id="nifty-back" class="btn btn-small">← All years</button>`
+          : `<span><b>${SRC[key].label}</b> · annual returns, last 10 years</span>`;
+        const back = document.getElementById("nifty-back");
+        if (back) back.onclick = () => { drillYear = null; draw(); };
+        if (chart) { try { chart.destroy(); } catch {} }
+        chart = new Chart(document.getElementById("nifty-chart"), {
           type: "bar",
-          data: {
-            labels: rows.map(r => r.year === thisYear ? `${r.year} YTD` : r.year),
-            datasets: [{ data: rows.map(r => +r.pct.toFixed(1)), backgroundColor: rows.map(r => r.pct >= 0 ? "#2f8a3c" : "#d63c2a"), borderRadius: 2 }],
-          },
+          data: { labels: rows.map(r => r.label),
+                  datasets: [{ data: rows.map(r => +r.pct.toFixed(1)), backgroundColor: rows.map(r => r.pct >= 0 ? "#2f8a3c" : "#d63c2a"), borderRadius: 2 }] },
           options: {
             responsive: true, maintainAspectRatio: false,
+            onClick: (evt, els) => { if (!drillYear && els.length) { drillYear = rows[els[0].index].year; draw(); } },
             plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.parsed.y >= 0 ? "+" : ""}${c.parsed.y}%` } } },
             scales: { y: { ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } },
           },
         });
+        chartInstances.push(chart);
         const neg = rows.filter(r => r.pct < 0);
+        const worst = neg.length ? neg.reduce((x, y) => x.pct < y.pct ? x : y) : null;
         document.getElementById("nifty-note").textContent =
-          `${neg.length} down year${neg.length === 1 ? "" : "s"} in the last ${rows.length}` +
-          (neg.length ? ` (worst: ${neg.reduce((a, b) => a.pct < b.pct ? a : b).year}, ${neg.reduce((a, b) => a.pct < b.pct ? a : b).pct.toFixed(1)}%)` : "") +
-          ". Calendar-year price returns, excluding dividends.";
+          `${neg.length} down ${drillYear ? "month" : "year"}${neg.length === 1 ? "" : "s"} of ${rows.length}` +
+          (worst ? ` (worst: ${worst.label}, ${worst.pct.toFixed(1)}%)` : "") + ". " +
+          (drillYear ? "" : "Tap a bar to see that year's monthly returns. ") +
+          `Price returns, excluding dividends. Source: ${data.symbol || "Yahoo Finance"}` +
+          (data.points[0] ? `, data from ${data.points[0].t.slice(0, 4)}.` : ".");
       }
 
-      document.getElementById("nifty-header").addEventListener("click", async () => {
-        // This handler runs before the toggle wiring, so "none" here means the panel is about to open.
-        if (loaded || document.getElementById("nifty-wrap").style.display === "block") return;
+      async function show() {
         const note = document.getElementById("nifty-note");
         note.textContent = "Loading…";
-        try {
-          annual = computeAnnual(await loadHistory());
-          loaded = true;
-          draw();
-        } catch (err) {
-          note.textContent = "Couldn't load Nifty history (" + err.message + "). The Worker may need redeploying.";
-        }
+        try { data = await load(key); draw(); }
+        catch (err) { note.textContent = "Couldn't load history (" + err.message + "). The Worker may need redeploying."; }
+      }
+      document.querySelectorAll("#nifty-idx button").forEach(b => {
+        b.classList.toggle("af-chip-active", b.dataset.k === key);
+        b.onclick = () => {
+          key = b.dataset.k; drillYear = null;
+          document.querySelectorAll("#nifty-idx button").forEach(x => x.classList.toggle("af-chip-active", x === b));
+          show();
+        };
       });
-      document.querySelectorAll("#nifty-zoom button").forEach(b => b.addEventListener("click", () => {
-        span = parseInt(b.dataset.n, 10);
-        document.querySelectorAll("#nifty-zoom button").forEach(x => x.classList.toggle("af-chip-active", x === b));
-        if (loaded) draw();
-      }));
-    })();
+      return { show };
+    }
 
-    // ── Portfolio vs Nifty Smallcap 100 (active holdings, by purchase date) ──
+    // ── Portfolio vs Nifty Smallcap (uses the board chips selected above) ──
     // Each lot is compared with putting the same rupees into the index on the
     // same purchase date. No sell dates needed: both sides are valued today.
-    (function setupVsSmallcap() {
-      const WORKER = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
-      const CACHE_KEY = "smallcapDaily10yV1";
-      let chart = null, loaded = false;
+    function setupVsSmallcap() {
+      let chart = null;
+      const loadIdx = () => cachedHistory("smallDaily10yV2", "symbol=SMALLCAP&range=10y&interval=1d", 6 * 3600 * 1000, "small_daily");
 
-      async function loadIdx() {
-        try {
-          const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
-          if (c && Date.now() - c.at < 6 * 3600 * 1000) return c.points;
-        } catch {}
-        const r = await fetch(`${WORKER}/yf-history?symbol=%5ECNXSC&range=10y&interval=1d`);
-        const d = await r.json();
-        if (!r.ok || !d.points) throw new Error(d.error || "No data");
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), points: d.points })); } catch {}
-        return d.points;
-      }
-
-      function buildModel(idxPts) {
+      function buildModel(idx) {
+        const idxPts = idx.points;
+        if (idxPts.length < 100) throw new Error("smallcap index history too short: " + JSON.stringify(idx.tried || idx.symbol));
         const idxAt = date => { let v = idxPts[0].close; for (const p of idxPts) { if (p.t <= date) v = p.close; else break; } return v; };
         const lastIdx = idxPts[idxPts.length - 1].close;
         const lots = [], byStock = {};
         let undated = 0;
-        for (const h of holdings) {
-          const stock = stockMap[h.ticker];
+        for (const { stock, holding: h } of heldStocksWithValues) {
           const price = stock?.fundamentals?.currentPrice ?? 0;
           for (const lot of h.lots || []) {
             if (!lot.purchaseDate || !price) { undated++; continue; }
             const cost = lot.quantity * lot.buyPrice;
-            const l = { ticker: h.ticker, name: stock?.name || h.ticker, date: lot.purchaseDate,
-                        cost, cur: lot.quantity * price, idx: cost / idxAt(lot.purchaseDate) * lastIdx };
+            const l = { name: stock.name || h.ticker, date: lot.purchaseDate, cost, cur: lot.quantity * price, idx: cost / idxAt(lot.purchaseDate) * lastIdx };
             lots.push(l);
             const t = byStock[h.ticker] || (byStock[h.ticker] = { name: l.name, cost: 0, cur: 0, idx: 0 });
             t.cost += l.cost; t.cur += l.cur; t.idx += l.idx;
@@ -627,12 +636,11 @@ const portfolioScreen = {
         let c = 0, v = 0, i = 0;
         const series = lots.map(l => { c += l.cost; v += l.cur; i += l.idx; return { date: l.date, cost: Math.round(c), cur: Math.round(v), idx: Math.round(i) }; });
         const today = new Date();
-        const mk = terminalKey => [...lots.map(l => ({ amount: -l.cost, date: new Date(l.date) })), { amount: series[series.length - 1][terminalKey], date: today }];
-        return { series, undated, beforeIdx: lots[0].date < idxPts[0].t,
+        const mk = k => [...lots.map(l => ({ amount: -l.cost, date: new Date(l.date) })), { amount: series[series.length - 1][k], date: today }];
+        return { series, undated, symbol: idx.symbol, from: idxPts[0].t, beforeIdx: lots[0].date < idxPts[0].t,
                  stocks: Object.values(byStock).map(t => ({ ...t, ret: t.cur / t.cost - 1, idxRet: t.idx / t.cost - 1 }))
                                 .sort((x, y) => (y.ret - y.idxRet) - (x.ret - x.idxRet)),
-                 pX: xirr(mk("cur")), iX: xirr(mk("idx")),
-                 total: series[series.length - 1] };
+                 pX: xirr(mk("cur")), iX: xirr(mk("idx")), total: series[series.length - 1] };
       }
 
       function draw(m) {
@@ -640,7 +648,9 @@ const portfolioScreen = {
         const pc = r => r == null || !isFinite(r) ? "—" : (r >= 0 ? "+" : "") + (r * 100).toFixed(1) + "%";
         const col = r => r >= 0 ? "var(--color-green)" : "var(--color-red)";
         const t = m.total, pRet = t.cur / t.cost - 1, iRet = t.idx / t.cost - 1;
+        const boards = ["mainboard", "sme", "reit"].filter(f => activeFilters.has(f)).map(f => f === "sme" ? "SME/Microcap" : f === "reit" ? "REIT/InvIT" : "Mainboard").join(" + ");
         document.getElementById("vs-summary").innerHTML = `
+          <div class="muted" style="font-size:11px; margin-bottom:6px;">Showing: ${boards}</div>
           <div style="display:flex; gap:10px; margin-bottom:10px;">
             <div style="flex:1; padding:8px 10px; background:var(--color-bg); border-radius:var(--radius-md);">
               <div class="muted" style="font-size:11px;">My holdings (cost ${fmt(t.cost)})</div>
@@ -665,6 +675,7 @@ const portfolioScreen = {
             plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}` } } },
             scales: { x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } } } },
         });
+        chartInstances.push(chart);
         document.getElementById("vs-stocks").innerHTML = `
           <div class="muted" style="font-size:11px; margin:10px 0 4px;">By stock — return vs smallcap over your own holding period (best first)</div>
           ${m.stocks.map(s => { const ex = (s.ret - s.idxRet) * 100; return `
@@ -678,40 +689,51 @@ const portfolioScreen = {
         const lead = (m.pX != null && m.iX != null) ? (m.pX - m.iX) * 100 : null;
         document.getElementById("vs-note").textContent =
           (lead != null ? `Your holdings are ${lead >= 0 ? "ahead of" : "behind"} smallcap by ${Math.abs(lead).toFixed(1)} pts a year (XIRR). ` : "") +
-          "The chart adds lots in order of purchase date: dashed = money put in, purple = what those lots are worth now, amber = what the same money would be worth in the index now. Dividends excluded. " +
-          (m.undated ? `${m.undated} lot(s) without a purchase date or price were skipped. ` : "") +
-          (m.beforeIdx ? "Some purchases pre-date the 10y index data; the earliest close was used. " : "");
+          "Chart adds lots in purchase order: dashed = money in, purple = worth now, amber = same money in the index now. Dividends excluded. " +
+          `Index: ${m.symbol}, data from ${m.from}. ` +
+          (m.undated ? `${m.undated} lot(s) without a purchase date or price skipped. ` : "") +
+          (m.beforeIdx ? "Some purchases pre-date the index data; earliest close used. " : "");
       }
 
-      document.getElementById("vs-header").addEventListener("click", async () => {
-        // Runs before the toggle wiring: "none" means the panel is about to open.
-        if (loaded || document.getElementById("vs-wrap").style.display === "block") return;
+      async function show() {
         const note = document.getElementById("vs-note");
         note.textContent = "Loading…";
+        document.getElementById("vs-summary").innerHTML = "";
+        document.getElementById("vs-stocks").innerHTML = "";
         try {
           const m = buildModel(await loadIdx());
-          if (!m) { note.textContent = "No dated purchases found. Add purchase dates to your lots to enable this comparison."; return; }
-          loaded = true;
+          if (!m) {
+            if (chart) { try { chart.destroy(); } catch {} chart = null; }
+            note.textContent = "No dated lots in the selected board filters. Add purchase dates to lots, or change the chips above.";
+            return;
+          }
           draw(m);
-        } catch (err) {
-          note.textContent = "Couldn't load smallcap history (" + err.message + "). The Worker may need redeploying.";
-        }
-      });
-    })();
+        } catch (err) { note.textContent = "Couldn't build comparison (" + err.message + "). The Worker may need redeploying."; }
+      }
+      return { show };
+    }
+
+    const marketApi = setupMarketReturns();
+    const vsApi = setupVsSmallcap();
 
     // ── Collapsible toggle wiring ─────────────────────────────────────
-    [["sizing-header","sizing-chevron","position-sizing-wrap"],
-     ["valuation-header","valuation-chevron","valuation-wrap"],
-     ["mcap-header","mcap-chevron","mcap-wrap"],
-     ["nifty-header","nifty-chevron","nifty-wrap"],
-     ["vs-header","vs-chevron","vs-wrap"]].forEach(([hId, cId, pId]) => {
-      document.getElementById(hId).addEventListener("click", () => {
-        const panel = document.getElementById(pId);
-        const chev  = document.getElementById(cId);
-        const open  = panel.style.display !== "none";
+    // onclick (not addEventListener) so re-running buildAnalytics on a filter
+    // change replaces handlers instead of stacking them.
+    [["sizing-header","sizing-chevron","position-sizing-wrap", null],
+     ["valuation-header","valuation-chevron","valuation-wrap", null],
+     ["mcap-header","mcap-chevron","mcap-wrap", null],
+     ["nifty-header","nifty-chevron","nifty-wrap", marketApi.show],
+     ["vs-header","vs-chevron","vs-wrap", vsApi.show]].forEach(([hId, cId, pId, onOpen]) => {
+      const panel = document.getElementById(pId);
+      // After a filter change the charts were rebuilt: redraw panels left open.
+      if (onOpen && panel.style.display === "block") onOpen();
+      document.getElementById(hId).onclick = () => {
+        const chev = document.getElementById(cId);
+        const open = panel.style.display !== "none";
         panel.style.display = open ? "none" : "block";
         chev.textContent    = open ? "▶ expand" : "▼ collapse";
-      });
+        if (!open && onOpen) onOpen();
+      };
     });
 
     // ── Sector concentration (value-weighted) ─────────────────────

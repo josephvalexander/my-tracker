@@ -370,7 +370,7 @@ async function handleYfIndex(symbol) {
  * Yahoo Finance monthly history for an index/stock — used for annual returns.
  * Returns [{ t: "YYYY-MM-DD", close }] oldest first.
  */
-async function handleYfHistory(symbol, range = "15y", interval = "1mo") {
+async function fetchYfPoints(symbol, range, interval) {
   const YF_HEADERS = { ...BROWSER_HEADERS, "Referer": "https://finance.yahoo.com/" };
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`;
   const response = await fetch(url, { headers: YF_HEADERS });
@@ -385,7 +385,28 @@ async function handleYfHistory(symbol, range = "15y", interval = "1mo") {
   ts.forEach((t, i) => {
     if (closes[i] != null) points.push({ t: new Date(t * 1000).toISOString().slice(0, 10), close: closes[i] });
   });
-  return { symbol, points, fetchedAt: new Date().toISOString() };
+  return points;
+}
+
+// Yahoo's smallcap index symbols are patchy, so SMALLCAP tries several and keeps
+// whichever returns the most history. `tried` shows what each one gave.
+const SMALLCAP_CANDIDATES = ["^CNXSC", "NIFTYSMLCAP250.NS", "^NIFTYSMLCAP250", "NIFTY_SMLCAP_250.NS"];
+
+async function handleYfHistory(symbol, range = "15y", interval = "1mo") {
+  const candidates = symbol.toUpperCase() === "SMALLCAP" ? SMALLCAP_CANDIDATES : [symbol];
+  let best = null;
+  const tried = [];
+  for (const sym of candidates) {
+    try {
+      const points = await fetchYfPoints(sym, range, interval);
+      tried.push({ symbol: sym, count: points.length, from: points[0]?.t ?? null });
+      if (!best || points.length > best.points.length) best = { symbol: sym, points };
+    } catch (err) {
+      tried.push({ symbol: sym, error: err.message.slice(0, 80) });
+    }
+  }
+  if (!best) throw new Error("No history for " + symbol + ": " + JSON.stringify(tried));
+  return { symbol: best.symbol, points: best.points, tried, fetchedAt: new Date().toISOString() };
 }
 
 export default {
