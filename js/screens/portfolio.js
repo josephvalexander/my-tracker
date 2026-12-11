@@ -138,7 +138,8 @@ const portfolioScreen = {
     }
 
     // ── Chip toggle wiring ────────────────────────────────────────────
-    document.querySelectorAll(".af-chip").forEach(chip => {
+    activeFilters.delete(undefined); // clean up if an earlier build stored a bad value
+    document.querySelectorAll(".af-chip[data-filter]").forEach(chip => {
       chip.addEventListener("click", () => {
         const f = chip.dataset.filter;
         if (activeFilters.has(f)) { if (activeFilters.size > 1) activeFilters.delete(f); }
@@ -536,7 +537,9 @@ const portfolioScreen = {
         small: { label: "Nifty Smallcap", query: "symbol=SMALLCAP&range=15y&interval=1mo" },
       };
       const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-      let key = "nifty", drillYear = null, chart = null, data = null;
+      // Survives buildAnalytics re-runs (board chip changes) so the selection isn't reset.
+      const st = window.__mktState || (window.__mktState = { key: "nifty", drillYear: null });
+      let chart = null, data = null;
 
       const load = k => cachedHistory(`mktHist_${k}_v2`, SRC[k].query, 24 * 3600 * 1000, "mkt_" + k);
 
@@ -558,14 +561,14 @@ const portfolioScreen = {
 
       function draw() {
         const thisYear = String(new Date().getFullYear());
-        const rows = drillYear
-          ? monthlyRows(data.points, drillYear)
+        const rows = st.drillYear
+          ? monthlyRows(data.points, st.drillYear)
           : annualRows(data.points).map(r => ({ ...r, label: r.year === thisYear ? `${r.year} YTD` : r.year }));
-        document.getElementById("nifty-title").innerHTML = drillYear
-          ? `<span><b>${SRC[key].label}</b> · ${drillYear} monthly returns</span><button id="nifty-back" class="btn btn-small">← All years</button>`
-          : `<span><b>${SRC[key].label}</b> · annual returns, last 10 years</span>`;
+        document.getElementById("nifty-title").innerHTML = st.drillYear
+          ? `<span><b>${SRC[st.key].label}</b> · ${st.drillYear} monthly returns</span><button id="nifty-back" class="btn btn-small">← All years</button>`
+          : `<span><b>${SRC[st.key].label}</b> · annual returns, last 10 years</span>`;
         const back = document.getElementById("nifty-back");
-        if (back) back.onclick = () => { drillYear = null; draw(); };
+        if (back) back.onclick = () => { st.drillYear = null; draw(); };
         if (chart) { try { chart.destroy(); } catch {} }
         chart = new Chart(document.getElementById("nifty-chart"), {
           type: "bar",
@@ -573,7 +576,7 @@ const portfolioScreen = {
                   datasets: [{ data: rows.map(r => +r.pct.toFixed(1)), backgroundColor: rows.map(r => r.pct >= 0 ? "#2f8a3c" : "#d63c2a"), borderRadius: 2 }] },
           options: {
             responsive: true, maintainAspectRatio: false,
-            onClick: (evt, els) => { if (!drillYear && els.length) { drillYear = rows[els[0].index].year; draw(); } },
+            onClick: (evt, els) => { if (!st.drillYear && els.length) { st.drillYear = rows[els[0].index].year; draw(); } },
             plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.parsed.y >= 0 ? "+" : ""}${c.parsed.y}%` } } },
             scales: { y: { ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } },
           },
@@ -582,9 +585,9 @@ const portfolioScreen = {
         const neg = rows.filter(r => r.pct < 0);
         const worst = neg.length ? neg.reduce((x, y) => x.pct < y.pct ? x : y) : null;
         document.getElementById("nifty-note").textContent =
-          `${neg.length} down ${drillYear ? "month" : "year"}${neg.length === 1 ? "" : "s"} of ${rows.length}` +
+          `${neg.length} down ${st.drillYear ? "month" : "year"}${neg.length === 1 ? "" : "s"} of ${rows.length}` +
           (worst ? ` (worst: ${worst.label}, ${worst.pct.toFixed(1)}%)` : "") + ". " +
-          (drillYear ? "" : "Tap a bar to see that year's monthly returns. ") +
+          (st.drillYear ? "" : "Tap a bar to see that year's monthly returns. ") +
           `Price returns, excluding dividends. Source: ${data.symbol || "Yahoo Finance"}` +
           (data.points[0] ? `, data from ${data.points[0].t.slice(0, 4)}.` : ".");
       }
@@ -592,13 +595,13 @@ const portfolioScreen = {
       async function show() {
         const note = document.getElementById("nifty-note");
         note.textContent = "Loading…";
-        try { data = await load(key); draw(); }
+        try { data = await load(st.key); draw(); }
         catch (err) { note.textContent = "Couldn't load history (" + err.message + "). The Worker may need redeploying."; }
       }
       document.querySelectorAll("#nifty-idx button").forEach(b => {
-        b.classList.toggle("af-chip-active", b.dataset.k === key);
+        b.classList.toggle("af-chip-active", b.dataset.k === st.key);
         b.onclick = () => {
-          key = b.dataset.k; drillYear = null;
+          st.key = b.dataset.k; st.drillYear = null;
           document.querySelectorAll("#nifty-idx button").forEach(x => x.classList.toggle("af-chip-active", x === b));
           show();
         };
