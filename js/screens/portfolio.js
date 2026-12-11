@@ -76,6 +76,21 @@ const portfolioScreen = {
             <div id="nifty-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
           </div>
         </div>
+        <div class="section-label collapsible-header" id="vs-header" style="cursor:pointer; display:flex; justify-content:space-between;">
+          Portfolio vs Nifty Smallcap <span class="muted" style="font-size:11px;" id="vs-chevron">▶ expand</span>
+        </div>
+        <div id="vs-wrap" style="display:none;">
+          <div class="card">
+            <div id="vs-zoom" style="display:flex; gap:6px; margin-bottom:8px;">
+              <button class="af-chip" data-d="90">3M</button>
+              <button class="af-chip" data-d="180">6M</button>
+              <button class="af-chip" data-d="365">1Y</button>
+              <button class="af-chip af-chip-active" data-d="0">All</button>
+            </div>
+            <div style="position:relative; height:220px;"><canvas id="vs-chart"></canvas></div>
+            <div id="vs-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
+          </div>
+        </div>
         <div class="section-label collapsible-header" id="valuation-header" style="cursor:pointer; display:flex; justify-content:space-between;">
           Valuation snapshot <span class="muted" style="font-size:11px;" id="valuation-chevron">▶ expand</span>
         </div>
@@ -573,11 +588,81 @@ const portfolioScreen = {
       }));
     })();
 
+    // ── Portfolio vs Nifty Smallcap 100 (both rebased to 100) ──────
+    (function setupVsSmallcap() {
+      const WORKER = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
+      const CACHE_KEY = "smallcapDailyV1";
+      let chart = null, loaded = false, days = 0, portSnaps = [], idxPts = [];
+
+      async function loadIdx() {
+        try {
+          const c = JSON.parse(localStorage.getItem(CACHE_KEY) || "null");
+          if (c && Date.now() - c.at < 6 * 3600 * 1000) return c.points;
+        } catch {}
+        const r = await fetch(`${WORKER}/yf-history?symbol=%5ECNXSC&range=2y&interval=1d`);
+        const d = await r.json();
+        if (!r.ok || !d.points) throw new Error(d.error || "No data");
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), points: d.points })); } catch {}
+        return d.points;
+      }
+
+      function draw() {
+        const note = document.getElementById("vs-note");
+        let snaps = portSnaps;
+        if (days > 0) {
+          const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+          snaps = snaps.filter(s => s.date >= cutoff);
+        }
+        if (snaps.length < 2) { note.textContent = "Not enough portfolio history for this period yet — snapshots are saved each time you open the app."; if (chart) { chart.destroy(); chart = null; } return; }
+        const idxAt = date => { let v = null; for (const p of idxPts) { if (p.t <= date) v = p.close; else break; } return v; };
+        const base = snaps[0], baseIdx = idxAt(base.date);
+        if (!baseIdx) { note.textContent = "Smallcap index data doesn't cover this period."; return; }
+        const port = snaps.map(s => +(s.value / base.value * 100).toFixed(1));
+        const idx  = snaps.map(s => { const v = idxAt(s.date); return v ? +(v / baseIdx * 100).toFixed(1) : null; });
+        if (chart) { try { chart.destroy(); } catch {} }
+        chart = new Chart(document.getElementById("vs-chart"), {
+          type: "line",
+          data: { labels: snaps.map(s => s.date), datasets: [
+            { label: "My portfolio", data: port, borderColor: "#534AB7", borderWidth: 2, pointRadius: 0, tension: 0.2 },
+            { label: "Nifty Smallcap 100", data: idx, borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, tension: 0.2, spanGaps: true },
+          ] },
+          options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+            plugins: { legend: { display: true, labels: { boxWidth: 10, font: { size: 11 } } } },
+            scales: { x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } } } },
+        });
+        const pr = port[port.length - 1] - 100, ir = (idx.filter(v => v != null).pop() ?? 100) - 100;
+        note.textContent = `Since ${base.date}: portfolio ${pr >= 0 ? "+" : ""}${pr.toFixed(1)}% vs smallcap ${ir >= 0 ? "+" : ""}${ir.toFixed(1)}%. ` +
+          "Portfolio line is total value, so money you add or withdraw moves it too — treat it as indicative, not a true return.";
+      }
+
+      document.getElementById("vs-header").addEventListener("click", async () => {
+        // Runs before the toggle wiring: "none" means the panel is about to open.
+        if (loaded || document.getElementById("vs-wrap").style.display === "block") return;
+        const note = document.getElementById("vs-note");
+        note.textContent = "Loading…";
+        try {
+          const snaps = (await MetaStore.getSnapshots()) || {};
+          portSnaps = snaps.all || [];
+          idxPts = await loadIdx();
+          loaded = true;
+          draw();
+        } catch (err) {
+          note.textContent = "Couldn't load smallcap history (" + err.message + "). The Worker may need redeploying.";
+        }
+      });
+      document.querySelectorAll("#vs-zoom button").forEach(b => b.addEventListener("click", () => {
+        days = parseInt(b.dataset.d, 10);
+        document.querySelectorAll("#vs-zoom button").forEach(x => x.classList.toggle("af-chip-active", x === b));
+        if (loaded) draw();
+      }));
+    })();
+
     // ── Collapsible toggle wiring ─────────────────────────────────────
     [["sizing-header","sizing-chevron","position-sizing-wrap"],
      ["valuation-header","valuation-chevron","valuation-wrap"],
      ["mcap-header","mcap-chevron","mcap-wrap"],
-     ["nifty-header","nifty-chevron","nifty-wrap"]].forEach(([hId, cId, pId]) => {
+     ["nifty-header","nifty-chevron","nifty-wrap"],
+     ["vs-header","vs-chevron","vs-wrap"]].forEach(([hId, cId, pId]) => {
       document.getElementById(hId).addEventListener("click", () => {
         const panel = document.getElementById(pId);
         const chev  = document.getElementById(cId);

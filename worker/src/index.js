@@ -370,9 +370,9 @@ async function handleYfIndex(symbol) {
  * Yahoo Finance monthly history for an index/stock — used for annual returns.
  * Returns [{ t: "YYYY-MM-DD", close }] oldest first.
  */
-async function handleYfHistory(symbol) {
+async function handleYfHistory(symbol, range = "15y", interval = "1mo") {
   const YF_HEADERS = { ...BROWSER_HEADERS, "Referer": "https://finance.yahoo.com/" };
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&range=15y&includePrePost=false`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`;
   const response = await fetch(url, { headers: YF_HEADERS });
   const text = await response.text();
   if (!response.ok) throw new Error(`Yahoo Finance history responded with ${response.status}. Body: ${text.slice(0, 200)}`);
@@ -415,7 +415,11 @@ export default {
     try {
       if (url.pathname === "/yf-quote")     return jsonResponse(await handleYfQuote(symbol));
       if (url.pathname === "/yf-index")     return jsonResponse(await handleYfIndex(symbol));
-      if (url.pathname === "/yf-history")   return jsonResponse(await handleYfHistory(symbol));
+      if (url.pathname === "/yf-history")   {
+        const ranges = ["1y", "2y", "5y", "10y", "15y", "max"], intervals = ["1d", "1wk", "1mo"];
+        const rg = url.searchParams.get("range"), iv = url.searchParams.get("interval");
+        return jsonResponse(await handleYfHistory(symbol, ranges.includes(rg) ? rg : "15y", intervals.includes(iv) ? iv : "1mo"));
+      }
       if (url.pathname === "/bse-quote")    return jsonResponse(await handleBseQuote(symbol));
       if (url.pathname === "/quote")        return jsonResponse(await handleQuote(symbol));
       if (url.pathname === "/shareholding") return jsonResponse(await handleShareholding(symbol));
