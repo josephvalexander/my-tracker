@@ -82,13 +82,8 @@ const portfolioScreen = {
         <div id="vs-wrap" style="display:none;">
           <div class="card">
             <div id="vs-summary"></div>
-            <div id="vs-zoom" style="display:flex; gap:6px; margin-bottom:8px;">
-              <button class="af-chip" data-d="90">3M</button>
-              <button class="af-chip" data-d="180">6M</button>
-              <button class="af-chip" data-d="365">1Y</button>
-              <button class="af-chip af-chip-active" data-d="0">All</button>
-            </div>
             <div style="position:relative; height:220px;"><canvas id="vs-chart"></canvas></div>
+            <div id="vs-stocks"></div>
             <div id="vs-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
           </div>
         </div>
@@ -589,13 +584,13 @@ const portfolioScreen = {
       }));
     })();
 
-    // ── Portfolio vs Nifty Smallcap 100, based on your actual buy/sell dates ──
-    // Same cash flows, two outcomes: what you actually hold vs what the same
-    // rupees would be worth if each buy/sell had been done in the index instead.
+    // ── Portfolio vs Nifty Smallcap 100 (active holdings, by purchase date) ──
+    // Each lot is compared with putting the same rupees into the index on the
+    // same purchase date. No sell dates needed: both sides are valued today.
     (function setupVsSmallcap() {
       const WORKER = "https://portfolio-tracker-nse-proxy.josephv-mec.workers.dev";
       const CACHE_KEY = "smallcapDaily10yV1";
-      let chart = null, loaded = false, days = 0, model = null;
+      let chart = null, loaded = false;
 
       async function loadIdx() {
         try {
@@ -609,81 +604,83 @@ const portfolioScreen = {
         return d.points;
       }
 
-      function buildModel(idxPts, snaps) {
+      function buildModel(idxPts) {
         const idxAt = date => { let v = idxPts[0].close; for (const p of idxPts) { if (p.t <= date) v = p.close; else break; } return v; };
-        const flows = []; // { date: "YYYY-MM-DD", amount } negative = money in
-        let undated = 0, portValue = 0;
+        const lastIdx = idxPts[idxPts.length - 1].close;
+        const lots = [], byStock = {};
+        let undated = 0;
         for (const h of holdings) {
-          const price = stockMap[h.ticker]?.fundamentals?.currentPrice ?? 0;
+          const stock = stockMap[h.ticker];
+          const price = stock?.fundamentals?.currentPrice ?? 0;
           for (const lot of h.lots || []) {
-            portValue += (lot.quantity || 0) * price;
-            if (!lot.purchaseDate) { undated++; continue; }
-            flows.push({ date: lot.purchaseDate, amount: -(lot.quantity * lot.buyPrice) });
-          }
-          for (const sale of h.sells || []) {
-            for (const lc of sale.lotsConsumed || []) {
-              if (!lc.buyDate) { undated++; continue; }
-              flows.push({ date: lc.buyDate, amount: -(lc.quantity * lc.buyPrice) });
-              flows.push({ date: sale.date,  amount:  (lc.quantity * (lc.sellPrice || sale.sellPrice)) });
-            }
+            if (!lot.purchaseDate || !price) { undated++; continue; }
+            const cost = lot.quantity * lot.buyPrice;
+            const l = { ticker: h.ticker, name: stock?.name || h.ticker, date: lot.purchaseDate,
+                        cost, cur: lot.quantity * price, idx: cost / idxAt(lot.purchaseDate) * lastIdx };
+            lots.push(l);
+            const t = byStock[h.ticker] || (byStock[h.ticker] = { name: l.name, cost: 0, cur: 0, idx: 0 });
+            t.cost += l.cost; t.cur += l.cur; t.idx += l.idx;
           }
         }
-        flows.sort((x, y) => x.date.localeCompare(y.date));
-        if (!flows.length) return null;
-        const lastIdx = idxPts[idxPts.length - 1].close;
+        if (!lots.length) return null;
+        lots.sort((x, y) => x.date.localeCompare(y.date));
+        let c = 0, v = 0, i = 0;
+        const series = lots.map(l => { c += l.cost; v += l.cur; i += l.idx; return { date: l.date, cost: Math.round(c), cur: Math.round(v), idx: Math.round(i) }; });
         const today = new Date();
-        // units of the index you'd own (buys add, sells remove)
-        const units = flows.map(f => ({ date: f.date, u: -f.amount / idxAt(f.date) }));
-        const idxValue = units.reduce((s, x) => s + x.u, 0) * lastIdx;
-        const mk = terminal => [...flows.map(f => ({ amount: f.amount, date: new Date(f.date) })), { amount: terminal, date: today }];
-        const pX = xirr(mk(portValue)), iX = xirr(mk(idxValue));
-        const unitsAt = date => units.reduce((s, x) => x.date <= date ? s + x.u : s, 0);
-        const series = (snaps || []).filter(sn => sn.date >= flows[0].date)
-          .map(sn => ({ date: sn.date, port: sn.value, idx: Math.round(unitsAt(sn.date) * idxAt(sn.date)) }));
-        const net = -flows.reduce((s, f) => s + f.amount, 0);
-        return { portValue, idxValue, pX, iX, series, undated, net, firstDate: flows[0].date,
-                 beforeIdx: flows[0].date < idxPts[0].t };
+        const mk = terminalKey => [...lots.map(l => ({ amount: -l.cost, date: new Date(l.date) })), { amount: series[series.length - 1][terminalKey], date: today }];
+        return { series, undated, beforeIdx: lots[0].date < idxPts[0].t,
+                 stocks: Object.values(byStock).map(t => ({ ...t, ret: t.cur / t.cost - 1, idxRet: t.idx / t.cost - 1 }))
+                                .sort((x, y) => (y.ret - y.idxRet) - (x.ret - x.idxRet)),
+                 pX: xirr(mk("cur")), iX: xirr(mk("idx")),
+                 total: series[series.length - 1] };
       }
 
-      function draw() {
-        const note = document.getElementById("vs-note");
+      function draw(m) {
         const fmt = v => "₹" + Math.round(v).toLocaleString("en-IN");
-        const pct = r => r == null || !isFinite(r) ? "—" : (r * 100 >= 0 ? "+" : "") + (r * 100).toFixed(1) + "%";
+        const pc = r => r == null || !isFinite(r) ? "—" : (r >= 0 ? "+" : "") + (r * 100).toFixed(1) + "%";
+        const col = r => r >= 0 ? "var(--color-green)" : "var(--color-red)";
+        const t = m.total, pRet = t.cur / t.cost - 1, iRet = t.idx / t.cost - 1;
         document.getElementById("vs-summary").innerHTML = `
           <div style="display:flex; gap:10px; margin-bottom:10px;">
             <div style="flex:1; padding:8px 10px; background:var(--color-bg); border-radius:var(--radius-md);">
-              <div class="muted" style="font-size:11px;">My portfolio</div>
-              <div style="font-size:15px; font-weight:600;">${fmt(model.portValue)}</div>
-              <div class="muted" style="font-size:11px;">XIRR ${pct(model.pX)}</div>
+              <div class="muted" style="font-size:11px;">My holdings (cost ${fmt(t.cost)})</div>
+              <div style="font-size:15px; font-weight:600;">${fmt(t.cur)}</div>
+              <div style="font-size:11px; color:${col(pRet)};">${pc(pRet)} · XIRR ${pc(m.pX)}</div>
             </div>
             <div style="flex:1; padding:8px 10px; background:var(--color-bg); border-radius:var(--radius-md);">
-              <div class="muted" style="font-size:11px;">Same flows in smallcap</div>
-              <div style="font-size:15px; font-weight:600;">${fmt(model.idxValue)}</div>
-              <div class="muted" style="font-size:11px;">XIRR ${pct(model.iX)}</div>
+              <div class="muted" style="font-size:11px;">Same buys in smallcap</div>
+              <div style="font-size:15px; font-weight:600;">${fmt(t.idx)}</div>
+              <div style="font-size:11px; color:${col(iRet)};">${pc(iRet)} · XIRR ${pc(m.iX)}</div>
             </div>
           </div>`;
-        let rows = model.series;
-        if (days > 0) { const c = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10); rows = rows.filter(r => r.date >= c); }
-        if (chart) { try { chart.destroy(); } catch {} chart = null; }
-        if (rows.length >= 2) {
-          chart = new Chart(document.getElementById("vs-chart"), {
-            type: "line",
-            data: { labels: rows.map(r => r.date), datasets: [
-              { label: "My portfolio", data: rows.map(r => r.port), borderColor: "#534AB7", borderWidth: 2, pointRadius: 0, tension: 0.2 },
-              { label: "Same flows in smallcap", data: rows.map(r => r.idx), borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, tension: 0.2 },
-            ] },
-            options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
-              plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}` } } },
-              scales: { x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } } } },
-          });
-        }
-        const lead = model.pX != null && model.iX != null ? (model.pX - model.iX) * 100 : null;
-        note.textContent =
-          (lead != null ? `You are ${lead >= 0 ? "ahead of" : "behind"} the smallcap index by ${Math.abs(lead).toFixed(1)} pts a year (XIRR), since ${model.firstDate}. ` : "") +
-          "Index units are bought and sold on the same dates and amounts as your trades; dividends are ignored on both sides. " +
-          (rows.length < 2 ? "The line chart fills in as the app saves daily portfolio snapshots. " : "") +
-          (model.undated ? `${model.undated} lot(s) without a purchase date were skipped. ` : "") +
-          (model.beforeIdx ? "Some trades pre-date the index data (10y), so the earliest close was used for them. " : "");
+        if (chart) { try { chart.destroy(); } catch {} }
+        chart = new Chart(document.getElementById("vs-chart"), {
+          type: "line",
+          data: { labels: m.series.map(r => r.date), datasets: [
+            { label: "Invested", data: m.series.map(r => r.cost), borderColor: "#9A978D", borderDash: [4, 3], borderWidth: 1.5, pointRadius: 0, stepped: true },
+            { label: "My holdings today", data: m.series.map(r => r.cur), borderColor: "#534AB7", borderWidth: 2, pointRadius: 0, stepped: true },
+            { label: "Same buys in smallcap", data: m.series.map(r => r.idx), borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, stepped: true },
+          ] },
+          options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+            plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}` } } },
+            scales: { x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } } } },
+        });
+        document.getElementById("vs-stocks").innerHTML = `
+          <div class="muted" style="font-size:11px; margin:10px 0 4px;">By stock — return vs smallcap over your own holding period (best first)</div>
+          ${m.stocks.map(s => { const ex = (s.ret - s.idxRet) * 100; return `
+            <div style="display:flex; justify-content:space-between; font-size:12px; padding:4px 0; border-bottom:0.5px solid var(--color-border);">
+              <span style="flex:1;">${s.name}</span>
+              <span style="width:64px; text-align:right; color:${col(s.ret)};">${pc(s.ret)}</span>
+              <span style="width:64px; text-align:right;" class="muted">${pc(s.idxRet)}</span>
+              <span style="width:64px; text-align:right; color:${col(ex)};">${ex >= 0 ? "+" : ""}${ex.toFixed(0)} pts</span>
+            </div>`; }).join("")}
+          <div class="muted" style="font-size:10px; text-align:right; margin-top:3px;">stock · smallcap · difference</div>`;
+        const lead = (m.pX != null && m.iX != null) ? (m.pX - m.iX) * 100 : null;
+        document.getElementById("vs-note").textContent =
+          (lead != null ? `Your holdings are ${lead >= 0 ? "ahead of" : "behind"} smallcap by ${Math.abs(lead).toFixed(1)} pts a year (XIRR). ` : "") +
+          "The chart adds lots in order of purchase date: dashed = money put in, purple = what those lots are worth now, amber = what the same money would be worth in the index now. Dividends excluded. " +
+          (m.undated ? `${m.undated} lot(s) without a purchase date or price were skipped. ` : "") +
+          (m.beforeIdx ? "Some purchases pre-date the 10y index data; the earliest close was used. " : "");
       }
 
       document.getElementById("vs-header").addEventListener("click", async () => {
@@ -692,21 +689,14 @@ const portfolioScreen = {
         const note = document.getElementById("vs-note");
         note.textContent = "Loading…";
         try {
-          const idxPts = await loadIdx();
-          const snaps = ((await MetaStore.getSnapshots()) || {}).all || [];
-          model = buildModel(idxPts, snaps);
-          if (!model) { note.textContent = "No dated purchases found. Add purchase dates to your lots to enable this comparison."; return; }
+          const m = buildModel(await loadIdx());
+          if (!m) { note.textContent = "No dated purchases found. Add purchase dates to your lots to enable this comparison."; return; }
           loaded = true;
-          draw();
+          draw(m);
         } catch (err) {
           note.textContent = "Couldn't load smallcap history (" + err.message + "). The Worker may need redeploying.";
         }
       });
-      document.querySelectorAll("#vs-zoom button").forEach(b => b.addEventListener("click", () => {
-        days = parseInt(b.dataset.d, 10);
-        document.querySelectorAll("#vs-zoom button").forEach(x => x.classList.toggle("af-chip-active", x === b));
-        if (loaded) draw();
-      }));
     })();
 
     // ── Collapsible toggle wiring ─────────────────────────────────────
