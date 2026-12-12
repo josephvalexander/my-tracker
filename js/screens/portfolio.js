@@ -697,7 +697,7 @@ const portfolioScreen = {
             plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ₹${(c.parsed.y / 1e5).toFixed(2)} L` } } },
             scales: {
               x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } },
-              y: { ticks: { font: { size: 10 }, maxTicksLimit: 6, callback: v => v === 0 ? "0" : (Math.round(v / 1e4) / 10) + "L" } },
+              y: { ticks: { font: { size: 10 }, maxTicksLimit: 6, callback: v => v === 0 ? "0" : Math.abs(v) < 1e5 ? Math.round(v) : (Math.round(v / 1e4) / 10) + "L" } },
             } },
         });
         chartInstances.push(chart);
