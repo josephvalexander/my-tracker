@@ -63,6 +63,17 @@ const portfolioScreen = {
         <div id="sector-chart" class="card"></div>
         <div class="section-label">Market cap mix <span class="muted" style="font-size:11px;">value-weighted</span></div>
         <div id="cap-chart" class="card"></div>
+        <div class="section-label collapsible-header" id="vs-header" style="cursor:pointer; display:flex; justify-content:space-between;">
+          Portfolio vs Nifty Smallcap <span class="muted" style="font-size:11px;" id="vs-chevron">▶ expand</span>
+        </div>
+        <div id="vs-wrap" style="display:none;">
+          <div class="card">
+            <div id="vs-summary"></div>
+            <div style="position:relative; height:220px;"><canvas id="vs-chart"></canvas></div>
+            <div id="vs-stocks"></div>
+            <div id="vs-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
+          </div>
+        </div>
         <div class="section-label collapsible-header" id="nifty-header" style="cursor:pointer; display:flex; justify-content:space-between;">
           Index returns — annual &amp; monthly <span class="muted" style="font-size:11px;" id="nifty-chevron">▶ expand</span>
         </div>
@@ -75,17 +86,6 @@ const portfolioScreen = {
             <div id="nifty-title" style="display:flex; justify-content:space-between; align-items:center; font-size:12px; margin-bottom:6px;"></div>
             <div style="position:relative; height:220px;"><canvas id="nifty-chart"></canvas></div>
             <div id="nifty-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
-          </div>
-        </div>
-        <div class="section-label collapsible-header" id="vs-header" style="cursor:pointer; display:flex; justify-content:space-between;">
-          Portfolio vs Nifty Smallcap <span class="muted" style="font-size:11px;" id="vs-chevron">▶ expand</span>
-        </div>
-        <div id="vs-wrap" style="display:none;">
-          <div class="card">
-            <div id="vs-summary"></div>
-            <div style="position:relative; height:220px;"><canvas id="vs-chart"></canvas></div>
-            <div id="vs-stocks"></div>
-            <div id="vs-note" class="muted" style="font-size:11px; margin-top:6px;"></div>
           </div>
         </div>
         <div class="section-label collapsible-header" id="valuation-header" style="cursor:pointer; display:flex; justify-content:space-between;">
@@ -690,13 +690,26 @@ const portfolioScreen = {
           type: "line",
           data: { labels: m.series.map(r => r.date), datasets: [
             { label: "Invested", data: m.series.map(r => r.cost), borderColor: "#9A978D", borderDash: [4, 3], borderWidth: 1.5, pointRadius: 0, stepped: true },
-            { label: "My holdings today", data: m.series.map(r => r.cur), borderColor: "#534AB7", borderWidth: 2, pointRadius: 0, stepped: true },
-            { label: "Same buys in smallcap", data: m.series.map(r => r.idx), borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, stepped: true },
+            { label: "My portfolio", data: m.series.map(r => r.cur), borderColor: "#534AB7", borderWidth: 2, pointRadius: 0, stepped: true },
+            { label: "Nifty small cap index", data: m.series.map(r => r.idx), borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, stepped: true },
           ] },
           options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
             plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ₹${(c.parsed.y / 1e5).toFixed(2)} L` } } },
             scales: {
-              x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } },
+              x: { ticks: { maxTicksLimit: 6, font: { size: 10 }, maxRotation: 0,
+                // Years when the data spans > 2 years, otherwise "Mon YY"; repeats are blanked.
+                callback(value, idx, ticks) {
+                  const labels = this.chart.data.labels;
+                  const spanDays = (new Date(labels[labels.length - 1]) - new Date(labels[0])) / 86400000;
+                  const fmtTick = lab => {
+                    const d = new Date(lab);
+                    return spanDays > 730 ? String(d.getFullYear())
+                      : d.toLocaleString("en-US", { month: "short" }) + " " + String(d.getFullYear()).slice(2);
+                  };
+                  const cur = fmtTick(this.getLabelForValue(value));
+                  const prev = idx > 0 ? fmtTick(this.getLabelForValue(ticks[idx - 1].value)) : null;
+                  return cur === prev ? "" : cur;
+                } }, grid: { display: false } },
               y: { ticks: { font: { size: 10 }, maxTicksLimit: 6, callback: v => v === 0 ? "0" : Math.abs(v) < 1e5 ? Math.round(v) : (Math.round(v / 1e4) / 10) + "L" } },
             } },
         });
