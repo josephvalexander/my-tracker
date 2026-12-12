@@ -595,6 +595,7 @@ const portfolioScreen = {
       async function show() {
         const note = document.getElementById("nifty-note");
         note.textContent = "Loading…";
+        document.getElementById("nifty-title").innerHTML = `<span><b>${SRC[st.key].label}</b> · loading…</span>`;
         try { data = await load(st.key); draw(); }
         catch (err) { note.textContent = "Couldn't load history (" + err.message + "). The Worker may need redeploying."; }
       }

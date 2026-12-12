@@ -702,6 +702,16 @@ const settingsScreen = {
     const diagHeader = document.getElementById("diag-header");
     const diagPanel  = document.getElementById("diag-panel");
     const diagChev   = document.getElementById("diag-chevron");
+    // Show which build is running, so a stale PWA is easy to spot.
+    try {
+      const bid = document.querySelector('meta[name="build-id"]')?.content || "unknown";
+      const el = document.createElement("div");
+      el.className = "muted";
+      el.style.cssText = "font-size:11px; text-align:center; margin:16px 0 8px;";
+      el.textContent = `App build ${bid}`;
+      document.querySelector(".screen-padding")?.appendChild(el);
+    } catch {}
+
     let diagOpen = false;
 
     async function showSnapshotCount() {

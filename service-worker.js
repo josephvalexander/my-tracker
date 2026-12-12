@@ -12,6 +12,7 @@ const APP_SHELL = [
   "./",
   "./index.html",
   "./css/styles.css",
+  "./js/ui-state.js",
   "./js/formatters.js",
   "./js/calculations.js",
   "./js/holdingsCalculations.js",
@@ -54,7 +55,9 @@ self.addEventListener("install", (event) => {
     caches.open(CACHE_NAME).then((cache) =>
       // Add each file individually so a single 404 doesn't abort the
       // entire install and leave the old SW permanently in control.
-      Promise.allSettled(APP_SHELL.map((url) => cache.add(url)))
+      // cache:"reload" skips the browser HTTP cache (GitHub Pages sends max-age=600),
+      // otherwise a fresh SW can precache the previous deploy's files.
+      Promise.allSettled(APP_SHELL.map((url) => cache.add(new Request(url, { cache: "reload" }))))
     )
   );
   self.skipWaiting();
