@@ -578,8 +578,26 @@ const portfolioScreen = {
             responsive: true, maintainAspectRatio: false,
             onClick: (evt, els) => { if (!st.drillYear && els.length) { st.drillYear = rows[els[0].index].year; draw(); } },
             plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.parsed.y >= 0 ? "+" : ""}${c.parsed.y}%` } } },
-            scales: { y: { ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } },
+            scales: { y: { grace: "12%", ticks: { callback: v => v + "%" } }, x: { grid: { display: false } } },
           },
+          // Small value above (or below, for negatives) each bar
+          plugins: [{
+            id: "barValueLabels",
+            afterDatasetsDraw(ch) {
+              const { ctx } = ch;
+              ctx.save();
+              ctx.font = "9px -apple-system, sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillStyle = getComputedStyle(document.body).color || "#444";
+              ch.getDatasetMeta(0).data.forEach((bar, i) => {
+                const v = ch.data.datasets[0].data[i];
+                if (v == null) return;
+                ctx.textBaseline = v >= 0 ? "bottom" : "top";
+                ctx.fillText(`${v >= 0 ? "+" : ""}${Math.round(v)}%`, bar.x, v >= 0 ? bar.y - 2 : bar.y + 2);
+              });
+              ctx.restore();
+            },
+          }],
         });
         chartInstances.push(chart);
         const neg = rows.filter(r => r.pct < 0);
@@ -654,7 +672,7 @@ const portfolioScreen = {
         const t = m.total, pRet = t.cur / t.cost - 1, iRet = t.idx / t.cost - 1;
         const boards = ["mainboard", "sme", "reit"].filter(f => activeFilters.has(f)).map(f => f === "sme" ? "SME/Microcap" : f === "reit" ? "REIT/InvIT" : "Mainboard").join(" + ");
         document.getElementById("vs-summary").innerHTML = `
-          <div class="muted" style="font-size:11px; margin-bottom:6px;">Showing: ${boards}</div>
+          <div class="muted" style="font-size:11px; margin-bottom:6px;">Showing: ${boards} · chart values in ₹ lakh (L)</div>
           <div style="display:flex; gap:10px; margin-bottom:10px;">
             <div style="flex:1; padding:8px 10px; background:var(--color-bg); border-radius:var(--radius-md);">
               <div class="muted" style="font-size:11px;">My holdings (cost ${fmt(t.cost)})</div>
@@ -676,8 +694,11 @@ const portfolioScreen = {
             { label: "Same buys in smallcap", data: m.series.map(r => r.idx), borderColor: "#BA7517", borderWidth: 2, pointRadius: 0, stepped: true },
           ] },
           options: { responsive: true, maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
-            plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${fmt(c.parsed.y)}` } } },
-            scales: { x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } } } },
+            plugins: { legend: { labels: { boxWidth: 10, font: { size: 11 } } }, tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ₹${(c.parsed.y / 1e5).toFixed(2)} L` } } },
+            scales: {
+              x: { ticks: { maxTicksLimit: 5, font: { size: 10 } }, grid: { display: false } },
+              y: { ticks: { font: { size: 10 }, maxTicksLimit: 6, callback: v => v === 0 ? "0" : (Math.round(v / 1e4) / 10) + "L" } },
+            } },
         });
         chartInstances.push(chart);
         document.getElementById("vs-stocks").innerHTML = `
